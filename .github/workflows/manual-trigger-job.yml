@@ -6,67 +6,97 @@ on:
 jobs:
   train:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
 
-      - name: Install az ml extension
+      - name: Install Azure ML CLI extension
         run: |
           az extension add --name ml --upgrade --yes
-          az version
 
       - name: Azure login
         uses: azure/login@v2
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
-      - name: Inspect and clean Azure variables
+      - name: Configure Azure variables
         env:
-          RG: ${{ vars.AZURE_RESOURCE_GROUP }}
-          WS: ${{ vars.AZURE_WORKSPACE_NAME }}
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          WORKSPACE_NAME: ${{ vars.AZURE_WORKSPACE_NAME }}
         run: |
-          echo "Inspecting resource group bytes:"
-          printf '%s' "$RG" | od -An -tx1
-
-          echo "Inspecting workspace bytes:"
-          printf '%s' "$WS" | od -An -tx1
-
-          RG=$(printf '%s' "$RG" | tr -d '\r\n')
-          WS=$(printf '%s' "$WS" | tr -d '\r\n')
+          RG=$(printf '%s' "$RESOURCE_GROUP" | tr -d '\r\n')
+          WS=$(printf '%s' "$WORKSPACE_NAME" | tr -d '\r\n')
 
           if [ -z "$RG" ] || [ -z "$WS" ]; then
-            echo "ERROR: Azure variables are empty"
+            echo "ERROR: Azure variables are missing"
             exit 1
           fi
 
-          echo "Clean Resource Group: [$RG]"
-          echo "Clean Workspace: [$WS]"
-
           echo "RG=$RG" >> "$GITHUB_ENV"
           echo "WS=$WS" >> "$GITHUB_ENV"
-
-      - name: Verify Azure subscription
-        run: |
-          az account show \
-            --query "{name:name,id:id,tenantId:tenantId}" \
-            -o json
 
       - name: Verify Azure ML workspace
         run: |
           az ml workspace show \
             --resource-group "$RG" \
             --name "$WS" \
-            --query "{name:name,location:location,id:id}" \
+            --query "{name:name,location:location}" \
             -o json
 
-      - name: Run Azure Machine Learning training job
+      - name: Submit Azure ML training job
         run: |
-          echo "Submitting Azure ML training job..."
-
-          az ml job create \
-            -f src/job.yml \
-            --stream \
+          JOB_NAME=$(az ml job create \
+            --file src/job.yml \
             --resource-group "$RG" \
             --workspace-name "$WS" \
-            --debug
+            --query name \
+            --output tsv)
+
+          if [ -z "$JOB_NAME" ]; then
+            echo "ERROR: Job creation failed"
+            exit 1
+          fi
+
+          echo "Job submitted: $JOB_NAME"
+          echo "JOB_NAME=$JOB_NAME" >> "$GITHUB_ENV"
+
+      - name: Monitor Azure ML training job
+        run: |
+          for i in {1..100}; do
+
+            STATUS=$(az ml job show \
+              --name "$JOB_NAME" \
+              --resource-group "$RG" \
+              --workspace-name "$WS" \
+              --query status \
+              --output tsv)
+
+            echo "Job: $JOB_NAME | Status: $STATUS"
+
+            case "$STATUS" in
+              Completed)
+                echo "Training completed successfully!"
+                exit 0
+                ;;
+
+              Failed|Canceled|Cancelled)
+                echo "ERROR: Training failed or was canceled"
+                exit 1
+                ;;
+
+              NotStarted|Starting|Preparing|Queued|Running|Finalizing|CancelRequested)
+                sleep 30
+                ;;
+
+              *)
+                echo "Unexpected job status: $STATUS"
+                exit 1
+                ;;
+            esac
+
+          done
+
+          echo "ERROR: Training monitoring timed out"
+          exit 1
