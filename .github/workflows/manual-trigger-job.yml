@@ -19,7 +19,7 @@ jobs:
         uses: azure/login@v2
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
-           - name: Verify Azure ML workspace
+      - name: Verify Azure ML workspace
         env:
           RG: ${{ vars.AZURE_RESOURCE_GROUP }}
           WS: ${{ vars.AZURE_WORKSPACE_NAME }}
