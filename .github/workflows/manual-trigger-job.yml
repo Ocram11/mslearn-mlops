@@ -6,97 +6,18 @@ on:
 jobs:
   train:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@main
 
-      - name: Install Azure ML CLI extension
-        run: |
-          az extension add --name ml --upgrade --yes
+      - name: Install az ml extension
+        run: az extension add -n ml -y
 
       - name: Azure login
         uses: azure/login@v2
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
-      - name: Configure Azure variables
-        env:
-          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
-          WORKSPACE_NAME: ${{ vars.AZURE_WORKSPACE_NAME }}
-        run: |
-          RG=$(printf '%s' "$RESOURCE_GROUP" | tr -d '\r\n')
-          WS=$(printf '%s' "$WORKSPACE_NAME" | tr -d '\r\n')
-
-          if [ -z "$RG" ] || [ -z "$WS" ]; then
-            echo "ERROR: Azure variables are missing"
-            exit 1
-          fi
-
-          echo "RG=$RG" >> "$GITHUB_ENV"
-          echo "WS=$WS" >> "$GITHUB_ENV"
-
-      - name: Verify Azure ML workspace
-        run: |
-          az ml workspace show \
-            --resource-group "$RG" \
-            --name "$WS" \
-            --query "{name:name,location:location}" \
-            -o json
-
-      - name: Submit Azure ML training job
-        run: |
-          JOB_NAME=$(az ml job create \
-            --file src/job.yml \
-            --resource-group "$RG" \
-            --workspace-name "$WS" \
-            --query name \
-            --output tsv)
-
-          if [ -z "$JOB_NAME" ]; then
-            echo "ERROR: Job creation failed"
-            exit 1
-          fi
-
-          echo "Job submitted: $JOB_NAME"
-          echo "JOB_NAME=$JOB_NAME" >> "$GITHUB_ENV"
-
-      - name: Monitor Azure ML training job
-        run: |
-          for i in {1..100}; do
-
-            STATUS=$(az ml job show \
-              --name "$JOB_NAME" \
-              --resource-group "$RG" \
-              --workspace-name "$WS" \
-              --query status \
-              --output tsv)
-
-            echo "Job: $JOB_NAME | Status: $STATUS"
-
-            case "$STATUS" in
-              Completed)
-                echo "Training completed successfully!"
-                exit 0
-                ;;
-
-              Failed|Canceled|Cancelled)
-                echo "ERROR: Training failed or was canceled"
-                exit 1
-                ;;
-
-              NotStarted|Starting|Preparing|Queued|Running|Finalizing|CancelRequested)
-                sleep 30
-                ;;
-
-              *)
-                echo "Unexpected job status: $STATUS"
-                exit 1
-                ;;
-            esac
-
-          done
-
-          echo "ERROR: Training monitoring timed out"
-          exit 1
+      - name: Run Azure Machine Learning training job
+        run: az ml job create -f src/job.yml --stream --resource-group ${{ vars.AZURE_RESOURCE_GROUP }} --workspace-name ${{ vars.AZURE_WORKSPACE_NAME }}
