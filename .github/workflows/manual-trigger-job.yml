@@ -13,26 +13,60 @@ jobs:
 
       - name: Install az ml extension
         run: |
-           az extension add --name ml --upgrade --yes
-           az version
+          az extension add --name ml --upgrade --yes
+          az version
+
       - name: Azure login
         uses: azure/login@v2
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
-      - name: Inspect variable characters
+
+      - name: Inspect and clean Azure variables
         env:
           RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+          WS: ${{ vars.AZURE_WORKSPACE_NAME }}
         run: |
+          echo "Inspecting resource group bytes:"
           printf '%s' "$RG" | od -An -tx1
+
+          echo "Inspecting workspace bytes:"
+          printf '%s' "$WS" | od -An -tx1
+
+          RG=$(printf '%s' "$RG" | tr -d '\r\n')
+          WS=$(printf '%s' "$WS" | tr -d '\r\n')
+
+          if [ -z "$RG" ] || [ -z "$WS" ]; then
+            echo "ERROR: Azure variables are empty"
+            exit 1
+          fi
+
+          echo "Clean Resource Group: [$RG]"
+          echo "Clean Workspace: [$WS]"
+
+          echo "RG=$RG" >> "$GITHUB_ENV"
+          echo "WS=$WS" >> "$GITHUB_ENV"
+
+      - name: Verify Azure subscription
+        run: |
+          az account show \
+            --query "{name:name,id:id,tenantId:tenantId}" \
+            -o json
+
       - name: Verify Azure ML workspace
         run: |
           az ml workspace show \
-            --resource-group "rg-ai300-lecb65d1b7c35419c85" \
-            --name "mlw-ai300-lecb65d1b7c35419c85"
+            --resource-group "$RG" \
+            --name "$WS" \
+            --query "{name:name,location:location,id:id}" \
+            -o json
+
       - name: Run Azure Machine Learning training job
         run: |
+          echo "Submitting Azure ML training job..."
+
           az ml job create \
             -f src/job.yml \
             --stream \
-            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
-            --workspace-name "${{ vars.AZURE_WORKSPACE_NAME }}"
+            --resource-group "$RG" \
+            --workspace-name "$WS" \
+            --debug
